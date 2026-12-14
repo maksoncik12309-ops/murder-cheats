@@ -3,7 +3,7 @@
     Roblox executor script (Luau).
 
     Requires: executor with Drawing API for ESP.
-    Aimbot uses the camera; no mousemoverel is required.
+    mousemoverel is required for the aimbot.
 
     Keys: INSERT  show / hide menu
           RMB     hold to aim
@@ -47,6 +47,7 @@ local cfg = {
         TeamCheck = false,
         WallCheck = true,
         SkipProtected = true,
+        MouseGain = 0.5,
         CrosshairOffsetX = 7,
         CrosshairOffsetY = -4,
         Prediction = 0,
@@ -661,30 +662,43 @@ local function updateTargetMark(target)
     setLine(targetMark.right, Vector2.new(x + 4, y), Vector2.new(x + 11, y), Color3.fromRGB(255, 255, 255), 2)
 end
 
--- Use camera angles rather than mouse pixels: mouse sensitivity differs on each PC.
+-- Mouse-relative feedback follows the actual game camera controls.
+local aimRemainder = Vector2.new(0, 0)
+local aimTargetPlayer = nil
 local function updateAim(deltaTime)
     local target = nil
     local active = cfg.Aim.Enabled and ((cfg.Aim.Toggle and aimToggled) or (not cfg.Aim.Toggle and aimHeld))
-    if active and not UIS:GetFocusedTextBox() then
-        local camera = workspace.CurrentCamera
-        target = camera and getAimTarget() or nil
-        if target and camera and target.part and target.part.Parent then
-            local origin = camera.CFrame.Position
-            local direction = target.part.Position - origin
-            if direction.Magnitude > 0.01 then
-                -- Align the selected crosshair ray, rather than the viewport centre.
-                local crosshair = viewportMouse()
-                local ray = camera:ViewportPointToRay(crosshair.X, crosshair.Y)
-                local localDirection = camera.CFrame:VectorToObjectSpace(ray.Direction)
-                local rayRotation = CFrame.lookAt(Vector3.new(0, 0, 0), localDirection)
-                local desired = CFrame.lookAt(origin, target.part.Position) * rayRotation:Inverse()
-                local speed = math.clamp(cfg.Aim.Speed, 1, 100)
-                local alpha = speed >= 100 and 1 or (1 - math.exp(-(2 + speed * 0.55) * math.min(deltaTime, 0.1)))
-                camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+    if active and HAS_MOUSE and not UIS:GetFocusedTextBox() then
+        target = getAimTarget()
+        if target then
+            if aimTargetPlayer ~= target.player then
+                aimRemainder = Vector2.new(0, 0)
+                aimTargetPlayer = target.player
             end
+            local error = target.screen - viewportMouse()
+            if error.Magnitude > 2 then
+                local rate = 2 + cfg.Aim.Speed * 0.20
+                local factor = 1 - math.exp(-rate * math.min(deltaTime, 0.05))
+                local movement = error * factor * cfg.Aim.MouseGain + aimRemainder
+                local maximum = 24
+                if movement.Magnitude > maximum then movement = movement.Unit * maximum end
+                local function round(n)
+                    return n >= 0 and math.floor(n + 0.5) or math.ceil(n - 0.5)
+                end
+                local x, y = round(movement.X), round(movement.Y)
+                aimRemainder = movement - Vector2.new(x, y)
+                if x ~= 0 or y ~= 0 then pcall(moveMouse, x, y) end
+            else
+                aimRemainder = Vector2.new(0, 0)
+            end
+        else
+            aimTargetPlayer = nil
+            aimRemainder = Vector2.new(0, 0)
         end
     else
         lockedPlayer = nil
+        aimTargetPlayer = nil
+        aimRemainder = Vector2.new(0, 0)
     end
     updateTargetMark(target)
 end
@@ -1369,6 +1383,9 @@ createSlider(pages.aim, "Скорость аима", 1, 100, 1, cfg.Aim.Speed, f
     cfg.Aim.Speed = value
 end)
 
+createSlider(pages.aim, "Чувствительность аима", 0.1, 2, 0.1, cfg.Aim.MouseGain, function(value)
+    cfg.Aim.MouseGain = value
+end)
 createSlider(pages.aim, "Прицел: сдвиг X (%)", -20, 20, 0.5, cfg.Aim.CrosshairOffsetX, function(value)
     cfg.Aim.CrosshairOffsetX = value
 end)
@@ -1633,7 +1650,7 @@ createInfo(pages.misc, "Клавиши меняются во вкладке БИ
 
 createInfo(pages.misc, (HAS_DRAWING and "Drawing: OK" or "Drawing: НЕТ — ESP отключён")
     .. "    "
-    .. "Аим: управление камерой")
+    .. (HAS_MOUSE and "mousemoverel: OK" or "mousemoverel: НЕТ — аим не работает"))
 
 createButton(pages.misc, "ВЫГРУЗИТЬ ЧИТ", AccentDark, Color3.fromRGB(255, 235, 240), function()
     if unload then
