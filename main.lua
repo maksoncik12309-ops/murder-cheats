@@ -3,7 +3,7 @@
     Roblox executor script (Luau).
 
     Requires: executor with Drawing API for ESP.
-    mousemoverel is required for the aimbot.
+    Aimbot uses the camera; no mousemoverel is required.
 
     Keys: INSERT  show / hide menu
           RMB     hold to aim
@@ -46,6 +46,7 @@ local cfg = {
         Toggle = false,
         TeamCheck = false,
         WallCheck = true,
+        SkipProtected = true,
         Prediction = 0,
         ShowFov = true,
     },
@@ -70,9 +71,6 @@ local cfg = {
     },
 }
 
-if not HAS_MOUSE then
-    cfg.Aim.Enabled = false
-end
 if not HAS_DRAWING then
     cfg.Visual.Enabled = false
 end
@@ -317,6 +315,11 @@ local function evaluateTarget(player, camera, mouse, maxScreenDistance)
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     if not character or not humanoid or humanoid.Health <= 0 then
+        return nil
+    end
+
+    -- ForceField is Roblox's standard visible spawn/invulnerability protection.
+    if cfg.Aim.SkipProtected and character:FindFirstChildOfClass("ForceField") then
         return nil
     end
 
@@ -653,38 +656,25 @@ local function updateTargetMark(target)
     setLine(targetMark.right, Vector2.new(x + 4, y), Vector2.new(x + 11, y), Color3.fromRGB(255, 255, 255), 2)
 end
 
-local aimRemainder = Vector2.new(0, 0)
-local lastAimPlayer = nil
+-- Use camera angles rather than mouse pixels: mouse sensitivity differs on each PC.
 local function updateAim(deltaTime)
     local target = nil
     local active = cfg.Aim.Enabled and ((cfg.Aim.Toggle and aimToggled) or (not cfg.Aim.Toggle and aimHeld))
-    if active and HAS_MOUSE and not UIS:GetFocusedTextBox() then
-        target = getAimTarget()
-        if target then
-            if target.player ~= lastAimPlayer then
-                aimRemainder = Vector2.new(0, 0)
-                lastAimPlayer = target.player
+    if active and not UIS:GetFocusedTextBox() then
+        local camera = workspace.CurrentCamera
+        target = camera and getAimTarget() or nil
+        if target and camera and target.part and target.part.Parent then
+            local origin = camera.CFrame.Position
+            local direction = target.part.Position - origin
+            if direction.Magnitude > 0.01 then
+                local desired = CFrame.lookAt(origin, target.part.Position)
+                local speed = math.clamp(cfg.Aim.Speed, 1, 100)
+                local alpha = speed >= 100 and 1 or (1 - math.exp(-(2 + speed * 0.55) * math.min(deltaTime, 0.1)))
+                camera.CFrame = camera.CFrame:Lerp(desired, alpha)
             end
-            local delta = target.screen - viewportMouse()
-            local factor = cfg.Aim.Speed >= 100 and 1 or (1 - math.exp(-cfg.Aim.Speed * 4 * math.min(deltaTime, 0.1)))
-            local movement = delta * factor
-            if movement.Magnitude > 1000 then movement = movement.Unit * 1000 end
-            movement = movement + aimRemainder
-            local function rounded(n)
-                if n >= 0 then return math.floor(n + 0.5) end
-                return math.ceil(n - 0.5)
-            end
-            local x, y = rounded(movement.X), rounded(movement.Y)
-            aimRemainder = movement - Vector2.new(x, y)
-            if x ~= 0 or y ~= 0 then pcall(moveMouse, x, y) end
-        else
-            aimRemainder = Vector2.new(0, 0)
-            lastAimPlayer = nil
         end
     else
         lockedPlayer = nil
-        aimRemainder = Vector2.new(0, 0)
-        lastAimPlayer = nil
     end
     updateTargetMark(target)
 end
@@ -1373,6 +1363,12 @@ createToggle(pages.aim, "Проверка стен", cfg.Aim.WallCheck, function
     cfg.Aim.WallCheck = value
 end)
 
+createToggle(pages.aim, "Не целиться в защищённых", cfg.Aim.SkipProtected, function(value)
+    cfg.Aim.SkipProtected = value
+    if value then lockedPlayer = nil end
+end)
+createInfo(pages.aim, "Проверка защиты обнаруживает стандартный ForceField. Другие виды бессмертия могут не распознаваться.")
+
 createInfo(pages.aim, "Удерживай назначенную кнопку: прицел в центре экрана наводится на голову.")
 
 -- VISUALS page ---------------------------------------------------------------
@@ -1619,7 +1615,7 @@ createInfo(pages.misc, "Клавиши меняются во вкладке БИ
 
 createInfo(pages.misc, (HAS_DRAWING and "Drawing: OK" or "Drawing: НЕТ — ESP отключён")
     .. "    "
-    .. (HAS_MOUSE and "mousemoverel: OK" or "mousemoverel: НЕТ — аим не двигает мышь"))
+    .. "Аим: управление камерой")
 
 createButton(pages.misc, "ВЫГРУЗИТЬ ЧИТ", AccentDark, Color3.fromRGB(255, 235, 240), function()
     if unload then
@@ -2111,12 +2107,18 @@ local function updateClock(deltaTime)
     end
 end
 
+local espElapsed = 0
+local ESP_INTERVAL = 1 / 20
 local renderConnection = RunService.RenderStepped:Connect(function(deltaTime)
     if unloaded then
         return
     end
     if activationReady then
-        updateEsp()
+        espElapsed = espElapsed + deltaTime
+        if espElapsed >= ESP_INTERVAL then
+            espElapsed = 0
+            updateEsp()
+        end
         updateFov()
     end
     if pages.visuals.Visible then updateEspPreview() end
