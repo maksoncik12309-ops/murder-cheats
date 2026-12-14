@@ -47,6 +47,8 @@ local cfg = {
         TeamCheck = false,
         WallCheck = true,
         SkipProtected = true,
+        CrosshairOffsetX = 7,
+        CrosshairOffsetY = -4,
         Prediction = 0,
         ShowFov = true,
     },
@@ -302,7 +304,10 @@ end
 
 local function viewportMouse()
     local camera = workspace.CurrentCamera
-    if camera then return camera.ViewportSize * 0.5 end
+    if camera then
+        local size = camera.ViewportSize
+        return Vector2.new(size.X * (0.5 + cfg.Aim.CrosshairOffsetX / 100), size.Y * (0.5 + cfg.Aim.CrosshairOffsetY / 100))
+    end
     return UIS:GetMouseLocation()
 end
 
@@ -667,7 +672,12 @@ local function updateAim(deltaTime)
             local origin = camera.CFrame.Position
             local direction = target.part.Position - origin
             if direction.Magnitude > 0.01 then
-                local desired = CFrame.lookAt(origin, target.part.Position)
+                -- Align the selected crosshair ray, rather than the viewport centre.
+                local crosshair = viewportMouse()
+                local ray = camera:ViewportPointToRay(crosshair.X, crosshair.Y)
+                local localDirection = camera.CFrame:VectorToObjectSpace(ray.Direction)
+                local rayRotation = CFrame.lookAt(Vector3.new(0, 0, 0), localDirection)
+                local desired = CFrame.lookAt(origin, target.part.Position) * rayRotation:Inverse()
                 local speed = math.clamp(cfg.Aim.Speed, 1, 100)
                 local alpha = speed >= 100 and 1 or (1 - math.exp(-(2 + speed * 0.55) * math.min(deltaTime, 0.1)))
                 camera.CFrame = camera.CFrame:Lerp(desired, alpha)
@@ -1358,6 +1368,14 @@ end)
 createSlider(pages.aim, "Скорость аима", 1, 100, 1, cfg.Aim.Speed, function(value)
     cfg.Aim.Speed = value
 end)
+
+createSlider(pages.aim, "Прицел: сдвиг X (%)", -20, 20, 0.5, cfg.Aim.CrosshairOffsetX, function(value)
+    cfg.Aim.CrosshairOffsetX = value
+end)
+createSlider(pages.aim, "Прицел: сдвиг Y (%)", -20, 20, 0.5, cfg.Aim.CrosshairOffsetY, function(value)
+    cfg.Aim.CrosshairOffsetY = value
+end)
+createInfo(pages.aim, "Совмести центр круга FOV с прицелом игры с помощью сдвига X и Y.")
 
 createToggle(pages.aim, "Проверка стен", cfg.Aim.WallCheck, function(value)
     cfg.Aim.WallCheck = value
@@ -2107,18 +2125,12 @@ local function updateClock(deltaTime)
     end
 end
 
-local espElapsed = 0
-local ESP_INTERVAL = 1 / 20
 local renderConnection = RunService.RenderStepped:Connect(function(deltaTime)
     if unloaded then
         return
     end
     if activationReady then
-        espElapsed = espElapsed + deltaTime
-        if espElapsed >= ESP_INTERVAL then
-            espElapsed = 0
-            updateEsp()
-        end
+        updateEsp()
         updateFov()
     end
     if pages.visuals.Visible then updateEspPreview() end
